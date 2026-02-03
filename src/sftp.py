@@ -3,7 +3,7 @@
 import paramiko
 
 
-class SFTP:
+class SSH:
     def __init__(self, hostname: str, username: str, password: str, *,  port=22, timeout=10, allow_unknown_hosts=True):
         self.hostname = hostname
         self.__username = username
@@ -12,7 +12,8 @@ class SFTP:
         self.timeout = timeout
         self.allow_unknown_hosts = allow_unknown_hosts
         self._ssh = None
-        self._sftp = None
+    """SSH connection with paramiko"""
+
 
     def __enter__(self):
         self.connect()
@@ -22,8 +23,8 @@ class SFTP:
         self.close_connection()
 
     def connect(self) -> None:
-        if self._ssh or self._sftp:
-            return None
+        if self._ssh:
+            return # already connected
 
         client = paramiko.SSHClient()
 
@@ -38,49 +39,77 @@ class SFTP:
             timeout=self.timeout,
         )
         self._ssh = client
-        self._sftp = client.open_sftp()
+
+    def close_connection(self):
+        if self._ssh is not None:
+            self._ssh.close()
+            self._ssh = None
+
+
+    @property
+    def client(self):
+        return self._ssh
+
+
+class SFTP:
+    def __init__(self, ssh: SSH):
+        self._ssh = ssh
+        self._sftp = None
+
+    def __enter__(self):
+        self.connect()
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close_connection()
+
+    def connect(self) -> None:
+        if self._sftp:
+            return # already connected
+        if self._ssh.client is None:
+            raise RuntimeError("There is no SSH connection")
+        self._sftp = self._ssh.client.open_sftp()
 
     def close_connection(self):
         if self._sftp is not None:
             self._sftp.close()
-        if self._ssh is not None:
-            self._ssh.close()
+            self._sftp = None
 
-    def is_alive(self) -> bool:
-        """Return True if alive.
-        Return False otherwise
-        """
 
-        if not self._ssh:
-            return False
-        t = self._ssh.get_transport()
-        if not t or not t.is_active():
-            return False
+    def listdir(self, path="."):
+        self.ensure_connected()
+        return self._sftp.listdir(path)
+    
+    def ensure_connected(self):
+        if self._sftp is None:
+            self.connect()
+            return
         try:
-            t.send_ignore()
-            return True
+            self._sftp.listdir(".")
         except Exception:
-            return False
+            self.close_connection()
+            self.connect()
+    
+    @property
+    def sftpclient(self):
+        return self._sftp
+
 
     def read_text(self, remote_file: str) -> str:
-        """Read text from remote file"""
+            """Read text from remote file"""
 
-        if self._sftp is None:
-            raise RuntimeError("There is no SFTP connection")
-        with self._sftp.open(remote_file, mode="r") as fr:
-            data = fr.read()
-            return data.decode()
+            self.ensure_connected()
+            with self._sftp.open(remote_file, mode="r") as fr:
+                data = fr.read()
+                return data.decode()
 
 
 if __name__ == '__main__':
-    # with SFTP("hostname", "username", "your_pass", port=22, timeout=20) as sftp:
-    #     while sftp.is_alive():
-    #         try:
-    #             content = sftp.read_text("remote_path_to_text_file")
-    #             print(content)
-    #         except Exception:
-    #             if not sftp.is_alive():
-    #                 sftp.connect()
 
-    with SFTP("hostname", "username", "your_pass", port=22, timeout=20) as sftp:
-        content = sftp.read_text("remote_path_to_text_file")
+    with SSH("localhost", "dvg_v", "password", port=22, timeout=20) as ssh:
+        with SFTP(ssh) as sftp:
+            print(sftp.listdir("/D:/Python"))
+
+            content=sftp.read_text("/D:/Python/asdasdasd.py")
+            print(content)
+
